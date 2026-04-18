@@ -1,231 +1,340 @@
-# KoeJLPT - Voice-First JLPT Preparation
+# KoeJLPT — Voice-First JLPT Preparation App
 
-A Next.js application for Japanese Language Proficiency Test (JLPT) preparation that combines level-based vocabulary study, AI-powered voice conversations, and pronunciation grading — all tailored to the learner's target JLPT level (N5–N1).
+KoeJLPT is a full-stack web application for studying Japanese and preparing for the Japanese Language Proficiency Test (JLPT). It combines level-appropriate vocabulary browsing, AI-powered voice conversation practice, and automated pronunciation grading — all adapted to your target JLPT level (N5 through N1).
 
-**Tech Stack:** Next.js 16 (App Router) | React 19 | TypeScript | Tailwind CSS v4 | PostgreSQL (Neon) | Prisma v6
+> **"Koe" (声)** means "voice" in Japanese.
 
----
-
-## Features
-
-### Dashboard
-- Personalized greeting with current JLPT level
-- Quick-action cards linking to vocabulary, pronunciation, conversation, and difficult words review
-- Statistics overview: total sessions, saved words, pronunciation attempts, conversation count, study streak
-- Recent activity feed across all study modes
-
-### Vocabulary Study
-- Browse JLPT-curated word lists by level (N5–N1) with pagination
-- Search vocabulary across all levels by keyword
-- Listen to native pronunciation via ElevenLabs TTS
-- Save words to a personal collection with status tracking: SAVED → STUDYING → DIFFICULT → MASTERED
-- Track study count and last-studied date per word
-
-### Voice Conversation
-- Real-time voice conversation with an AI partner (ふみ / Fumi) powered by ElevenLabs Conversational AI (WebRTC)
-- 15 level-appropriate conversation topics (self-introduction, shopping, travel, work, current events, etc.)
-- Agent speaks exclusively in Japanese — no English is spoken aloud, adapted to the user's JLPT level
-- Live transcript displays Japanese text; English translations are fetched on-demand via translation API when the user toggles "Show English Translation"
-- Play English translations via TTS for listening practice
-- Post-conversation transcript review with option to resume the conversation or return to topics
-- Full conversation transcripts saved to database for future review in History
-- Dynamic system prompts instruct the agent to lead conversations, correct mistakes, and always ask follow-up questions
-
-### Pronunciation Practice
-- Three study modes: **Words** (random JLPT vocabulary), **Phrases** (level-appropriate example sentences), **Difficult** (user's marked-difficult words)
-- Listen to reference pronunciation via TTS before recording
-- Record voice via browser microphone (WebM/Opus, 48kHz)
-- Automatic grading via Google Cloud Speech-to-Text: audio is transcribed and compared against expected text using character-level Levenshtein distance
-- Score 0–100 with status thresholds: COMPLETED (80+), IMPROVED (50–79), NEEDS_RETRY (<50)
-- Retry or skip to next word, with running scoreboard
-
-### Study History
-- Three tabs: **Vocabulary** (saved words with status), **Conversations** (session list), **Pronunciation** (attempt records)
-- Click any conversation to open a full transcript detail view with English translation toggle and TTS playback
-- All history data persisted across sessions
-
-### Settings
-- Select target JLPT level (N5–N1)
-- Configure daily word goal, TTS voice speed, romaji display, and auto-play audio
-- View profile info synced from Clerk
-
-### Onboarding
-- First-time user flow to select target JLPT level with descriptions and study-hour estimates
-- Stores preference and redirects to dashboard
-
-### Landing Page
-- Public splash page with feature overview, JLPT level badges, and sign-in/sign-up
-- "What is the JLPT?" modal explaining all five levels and the test structure
-- Authenticated users auto-redirect to dashboard
+**Live demo:** *(add your deployed URL here)*
 
 ---
 
-## External APIs & Integrations
+## What the App Does
 
-### 1. Clerk Authentication
-
-**Purpose:** User authentication, session management, and route protection.
-
-- **Middleware** (`src/middleware.ts`) protects all `/dashboard`, `/vocab`, `/conversation`, `/pronunciation`, `/history`, `/settings`, `/onboarding`, and `/api/*` routes
-- **Server components** use `auth()` and `currentUser()` to fetch the authenticated user and link them to an internal `UserProfile` record via `clerkId`
-- **API routes** call `requireUserProfile()` to verify authentication before processing
-- **Frontend** uses `<ClerkProvider>`, `<SignIn>`, and `<SignUp>` components for the auth UI
-- User avatar images loaded from `img.clerk.com` (configured in `next.config.ts`)
-
-**Package:** `@clerk/nextjs` v7
-
----
-
-### 2. ElevenLabs (Text-to-Speech & Voice Agent)
-
-**Purpose:** Japanese speech synthesis for audio playback across all pages, and real-time AI voice conversation partner.
-
-#### Text-to-Speech (TTS)
-
-- Library at `src/lib/elevenlabs.ts` wraps the ElevenLabs REST API
-- `generateSpeech()` sends Japanese text to the TTS endpoint, wrapping it in `<lang xml:lang="ja-JP">` tags for correct pronunciation
-- API route at `POST /api/elevenlabs/tts` exposes this to the client
-- Used on **Vocabulary** (listen to words), **Pronunciation** (hear reference audio), **Conversation** (play English translations), and **History** (replay translations from past conversations)
-
-**Configuration:**
-- Voice: Sarah (`EXAVITQu4vr4xnSDxMaL`) — multilingual
-- Model: `eleven_flash_v2_5`
-- Voice settings: stability 0.5, similarity_boost 0.75, configurable speed
-
-#### Voice Agent (Real-Time Conversation)
-
-- `src/components/conversation/voice-agent.tsx` uses the `@elevenlabs/react` SDK to open a WebRTC connection to an ElevenLabs Conversational AI agent
-- On session start, the agent receives a dynamic system prompt (built by `buildAgentContext()`) tailored to the user's JLPT level and chosen topic
-- The agent introduces itself as ふみ (Fumi) and speaks exclusively in Japanese — no English output
-- English translations are fetched on-demand from `POST /api/translate` when the user toggles "Show English Translation"; translations are cached per-message to avoid redundant requests
-- Transcript entries are persisted to the database via `POST /api/conversation/message`
-- Connection lifecycle managed with state machine: idle → connecting → connected → disconnecting
-- After ending a conversation, users can resume the session (reconnects while preserving the transcript) or return to topics
-- For private agents, a signed URL is fetched server-side from `GET /api/elevenlabs/signed-url`
-
-**Packages:** `@elevenlabs/react` v0.14, `@elevenlabs/client` v0.15
-
----
-
-### 3. Google Cloud Speech-to-Text
-
-**Purpose:** Automatic pronunciation grading — transcribes user-recorded audio and compares it against the expected Japanese text.
-
-- Library at `src/lib/google-stt.ts` initializes a Google Cloud `SpeechClient` using base64-decoded service account credentials
-- `transcribeAudio()` sends a WebM/Opus audio buffer to Google's `recognize` endpoint configured for Japanese (`ja-JP`) at 48kHz
-- `gradeTranscription()` normalizes both expected and transcribed text (strips punctuation/spaces), then computes a 0–100 similarity score using character-level Levenshtein distance
-- Scoring thresholds: >= 80% = COMPLETED, 50–79% = IMPROVED, < 50% = NEEDS_RETRY
-- API route at `POST /api/pronunciation/grade` accepts `FormData` with `audio` (WebM) and `expected` (text), returns `{ transcribed, score, status }`
-
-**Package:** `@google-cloud/speech` v7
-
----
-
-### 4. MyMemory Translation API
-
-**Purpose:** On-demand Japanese-to-English translation for voice conversation transcripts.
-
-- API route at `POST /api/translate` accepts `{ text }` and returns `{ translation }`
-- Calls the MyMemory API (`api.mymemory.translated.net`) with `langpair=ja|en`
-- Free tier (no API key required) — supports up to 5,000 characters/day
-- Translations are fetched lazily when the user toggles "Show English Translation" in the voice agent transcript
-- Results are cached in component state so each message is only translated once per session
-
-**Endpoint:**
-```
-GET https://api.mymemory.translated.net/get?q={text}&langpair=ja|en
-```
-
----
-
-### 5. JLPT Vocabulary API
-
-**Purpose:** Curated JLPT vocabulary word lists organized by level (N5–N1).
-
-- Library at `src/lib/jlpt-api.ts` wraps the external API:
-  - `fetchVocabByLevel(level, { offset, limit })` — paginated word list
-  - `searchVocab(query)` — keyword search across all levels
-  - `fetchRandomWords(level, count)` — random subset for pronunciation practice
-- Responses normalized to handle field name variations (`word`/`japanese`, `meaning`/`english`, `furigana`/`reading`)
-- Used on **Vocabulary** (browse/save), **Pronunciation** (load practice words), and **Dashboard**
-- Cached with Next.js ISR revalidation of 1 hour
-
-**Endpoints:**
-```
-GET https://jlpt-vocab-api.vercel.app/api/words?level={1-5}&offset={n}&limit={n}
-GET https://jlpt-vocab-api.vercel.app/api/words?keyword={query}
-```
-
----
-
-### 6. Prisma + PostgreSQL (Neon)
-
-**Purpose:** Application database for user data, saved vocabulary, study sessions, pronunciation attempts, and conversation history.
-
-- Prisma client singleton at `src/lib/db.ts` (global instance to survive hot reloads in development)
-- Schema at `prisma/schema.prisma` defines 7 models with full cascade delete from `UserProfile`
-
-**Database models:**
-
-| Model | Purpose |
+| Feature | Description |
 |---|---|
-| `UserProfile` | Links Clerk auth to app data (email, name, image) |
-| `UserPreferences` | Per-user settings (JLPT level, daily goal, voice speed, romaji toggle) |
-| `SavedVocabulary` | Words saved by the user with status tracking (SAVED → STUDYING → DIFFICULT → MASTERED) |
-| `StudySession` | Tracks vocabulary, pronunciation, and conversation practice sessions |
-| `PronunciationAttempt` | Individual word pronunciation records with attempt count and status |
-| `ConversationSession` | Conversation practice metadata (topic, mode, message count, duration) |
-| `ConversationMessage` | Individual messages within a conversation (user/assistant/system) |
-
-**Package:** `@prisma/client` v6, `prisma` v6
+| **Vocabulary Study** | Browse curated JLPT word lists by level. Listen to native-quality Japanese pronunciation. Save words and track your progress (Saved → Studying → Difficult → Mastered). |
+| **Voice Conversation** | Have a real-time spoken conversation in Japanese with an AI partner called ふみ (Fumi). Choose a topic (shopping, travel, self-introduction, etc.) and your JLPT level — Fumi adapts her Japanese accordingly. Live transcripts with on-demand English translations. |
+| **Pronunciation Practice** | Record yourself saying JLPT vocabulary words. The app uses Google's speech recognition to transcribe your audio, compare it against the correct pronunciation, and give you a score out of 100. |
+| **Study History** | Review all past conversations with full transcripts. Track your pronunciation attempts and saved vocabulary over time. |
+| **Settings** | Connect your own ElevenLabs API key to unlock text-to-speech features. Set your target JLPT level, daily goal, and voice speed. |
 
 ---
 
-## API Routes
+## Tech Stack
 
-| Route | Methods | External Service | Purpose |
-|---|---|---|---|
-| `/api/vocab` | GET, POST, PATCH, DELETE | Prisma | Manage saved vocabulary |
-| `/api/sessions` | GET, POST, PATCH | Prisma | Manage study sessions |
-| `/api/sessions/stats` | GET | Prisma | Dashboard statistics (totals, streak) |
-| `/api/sessions/preferences` | GET, POST | Prisma | User preferences (JLPT level, goals) |
-| `/api/pronunciation` | GET, POST, PATCH | Prisma | Pronunciation attempt records |
-| `/api/pronunciation/grade` | POST | Google Cloud STT | Grade recorded audio against expected text |
-| `/api/conversation` | GET, POST, PATCH | Prisma | Conversation session management |
-| `/api/conversation/message` | POST | Prisma | Save conversation messages |
-| `/api/elevenlabs/tts` | POST | ElevenLabs | Generate Japanese speech audio |
-| `/api/elevenlabs/signed-url` | GET | ElevenLabs | Get WebRTC signed URL for voice agent |
-| `/api/translate` | POST | MyMemory | Translate Japanese text to English on-demand |
-
-All routes require Clerk authentication.
+- **Framework:** Next.js 16 (App Router) + TypeScript
+- **Styling:** Tailwind CSS v4
+- **Auth:** Clerk
+- **Database:** PostgreSQL via Prisma v6 (Neon recommended)
+- **Voice AI:** ElevenLabs (Conversational AI + TTS)
+- **Speech Recognition:** Google Cloud Speech-to-Text
+- **Translation:** MyMemory API (free, no key needed)
+- **Vocabulary Data:** JLPT Vocab API (free, no key needed)
 
 ---
 
-## Data Flow
+## Prerequisites
 
-### Vocabulary Study
-1. User selects JLPT level → words fetched from **JLPT Vocab API**
-2. User clicks listen → audio generated by **ElevenLabs TTS**
-3. User saves word → stored in **PostgreSQL** via Prisma
-4. Study session tracked in `StudySession` table
+Before you start, you will need accounts with the following services. All have free tiers sufficient for personal use and development.
 
-### Pronunciation Practice
-1. Words loaded from **JLPT Vocab API** for selected level (or user's difficult words)
-2. User listens to reference audio via **ElevenLabs TTS**
-3. User records themselves → WebM/Opus audio captured via MediaRecorder API
-4. Audio sent to **Google Cloud STT** → transcribed to Japanese text
-5. Transcription compared against expected text → score calculated via Levenshtein distance
-6. Result and status saved to `PronunciationAttempt` in **PostgreSQL**
+| Service | Purpose | Free Tier |
+|---|---|---|
+| [Neon](https://neon.tech) | PostgreSQL database | Yes |
+| [Clerk](https://clerk.com) | User authentication | Yes |
+| [ElevenLabs](https://elevenlabs.io) | Voice AI + TTS | Yes (limited credits) |
+| [Google Cloud](https://cloud.google.com) | Speech-to-Text (pronunciation grading) | $300 credit for new accounts |
 
-### Voice Conversation
-1. User selects topic and level → `ConversationSession` created in **PostgreSQL**
-2. WebRTC connection opened to **ElevenLabs Voice Agent** with level-appropriate system prompt
-3. Agent introduces itself as ふみ (Fumi) in Japanese and begins with a topic-relevant question
-4. Real-time speech recognition, LLM generation, and TTS happen on ElevenLabs infrastructure
-5. Live transcript displays Japanese text; toggling "Show English Translation" fetches translations from **MyMemory API** via `/api/translate`
-6. Transcript messages persisted to `ConversationMessage` in **PostgreSQL**
-7. After conversation ends, user can resume the conversation or return to topics; transcript remains visible for review
-8. Past conversations accessible from **History** page with full transcript replay
+---
+
+## Step-by-Step Setup Guide
+
+### 1. Clone the repository
+
+```bash
+git clone <your-repo-url>
+cd koejlpt
+```
+
+### 2. Install dependencies
+
+You need [Node.js](https://nodejs.org) version 18 or higher installed. Then run:
+
+```bash
+npm install
+```
+
+### 3. Copy the environment file
+
+```bash
+cp .env.example .env
+```
+
+You will fill in the values in `.env` as you complete the steps below.
+
+---
+
+### 4. Set up your database (Neon)
+
+Neon provides free serverless PostgreSQL — no credit card required for the free tier.
+
+1. Go to [neon.tech](https://neon.tech) and create a free account.
+2. Click **New Project**, give it a name (e.g. `koejlpt`), and choose a region close to you.
+3. Once created, find the **Connection string** on the project dashboard. It looks like:
+   ```
+   postgresql://username:password@ep-something.region.aws.neon.tech/neondb?sslmode=require
+   ```
+4. Copy that string into your `.env` file:
+   ```
+   DATABASE_URL="postgresql://username:password@ep-something.region.aws.neon.tech/neondb?sslmode=require"
+   ```
+
+---
+
+### 5. Set up authentication (Clerk)
+
+Clerk handles user sign-up, sign-in, and session management.
+
+1. Go to [clerk.com](https://clerk.com) and create a free account.
+2. Click **Create application**.
+3. Give it a name (e.g. `KoeJLPT`) and choose **Email** and/or **Google** as sign-in options.
+4. On the next screen, Clerk will show you your API keys. Copy them into `.env`:
+   ```
+   NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
+   CLERK_SECRET_KEY=sk_test_...
+   ```
+5. Leave the four `NEXT_PUBLIC_CLERK_*_URL` values as-is — they are already correct:
+   ```
+   NEXT_PUBLIC_CLERK_SIGN_IN_URL=/sign-in
+   NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up
+   NEXT_PUBLIC_CLERK_AFTER_SIGN_IN_URL=/dashboard
+   NEXT_PUBLIC_CLERK_AFTER_SIGN_UP_URL=/onboarding
+   ```
+
+---
+
+### 6. Set up ElevenLabs (Voice AI + TTS)
+
+ElevenLabs powers two things: the real-time voice conversation agent (ふみ / Fumi) and the Japanese text-to-speech used throughout the app.
+
+#### 6a. Get your API key
+
+1. Go to [elevenlabs.io](https://elevenlabs.io) and create an account.
+2. Click your profile icon (top right) → **Profile + API key**.
+3. Copy your API key. It starts with `sk_`.
+4. Add it to `.env`:
+   ```
+   ELEVENLABS_API_KEY=sk_...
+   ```
+   > This is the **server-side** key used to authenticate the voice agent WebRTC sessions. Users of your app will separately connect their own ElevenLabs API keys in the app's Settings page to unlock TTS features (vocabulary audio, pronunciation reference, etc.).
+
+#### 6b. Create the conversational AI agent (Fumi)
+
+1. In ElevenLabs, go to **Conversational AI** → **Agents** → **Create agent**.
+2. Choose **Blank template**.
+3. Configure the agent:
+   - **Name:** Fumi (or anything you like — users won't see this name)
+   - **First message:** Leave blank — the app sends a dynamic system prompt on each session start
+   - **System prompt:** Paste the following:
+     ```
+     You are a friendly Japanese conversation partner for JLPT study. You are an AI voice agent. Introduce yourself as ふみ (Fumi). Speak ONLY in Japanese. Never use English. Always end your response with a question to keep the conversation going.
+     ```
+     > Note: The app overrides this with a fully dynamic prompt at runtime, so the exact text here is just a fallback.
+   - **Voice:** Choose any voice — Sarah or Rachel work well for natural Japanese pronunciation with ElevenLabs multilingual models.
+   - **Language:** Japanese
+4. Click **Save**, then find your **Agent ID** at the top of the agent page. It looks like `agent_abc123...`.
+5. Add it to `.env`:
+   ```
+   NEXT_PUBLIC_ELEVENLABS_AGENT_ID=agent_...
+   ```
+
+---
+
+### 7. Generate an encryption key
+
+User-supplied ElevenLabs API keys are encrypted before being stored in the database. You need to generate a secret key for this.
+
+Run this command in your terminal (Node.js must be installed):
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+```
+
+Copy the output (a long string of random characters) into `.env`:
+
+```
+USER_SECRET_ENCRYPTION_KEY=<paste output here>
+```
+
+> Keep this value secret and never commit it to git. If you lose it, any API keys stored in the database will no longer be decryptable.
+
+---
+
+### 8. Set up Google Cloud Speech-to-Text (Pronunciation Grading)
+
+This is the most involved step. Google Cloud is used to transcribe users' recorded audio and grade their pronunciation.
+
+#### 8a. Create a Google Cloud project
+
+1. Go to [console.cloud.google.com](https://console.cloud.google.com) and sign in with a Google account.
+2. Click the project dropdown at the top → **New Project**.
+3. Give it a name (e.g. `koejlpt`) and click **Create**.
+
+#### 8b. Enable the Speech-to-Text API
+
+1. In the left sidebar, go to **APIs & Services** → **Library**.
+2. Search for **Cloud Speech-to-Text API**.
+3. Click it and press **Enable**.
+
+#### 8c. Create a service account
+
+1. Go to **APIs & Services** → **Credentials**.
+2. Click **Create Credentials** → **Service account**.
+3. Give it a name (e.g. `koejlpt-stt`) and click **Create and continue**.
+4. For the role, select **Basic** → **Editor** (or more narrowly, search for **Cloud Speech Client**).
+5. Click **Done**.
+
+#### 8d. Download the JSON key
+
+1. On the Credentials page, find your new service account in the list.
+2. Click the pencil (edit) icon next to it.
+3. Go to the **Keys** tab → **Add Key** → **Create new key**.
+4. Choose **JSON** and click **Create**. A `.json` file will download to your computer.
+
+#### 8e. Encode the JSON as base64
+
+The app expects the service account JSON as a base64-encoded string (so it can be stored as a single environment variable).
+
+**On Mac or Linux:**
+```bash
+base64 -w 0 ~/Downloads/your-service-account-file.json
+```
+
+**On Windows (PowerShell):**
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\to\your-service-account-file.json"))
+```
+
+Copy the entire output (one long line with no spaces) into `.env`:
+
+```
+GOOGLE_APPLICATION_CREDENTIALS_JSON=eyJ0eXBlIjoic2Vydmljz...
+```
+
+---
+
+### 9. Initialize the database
+
+Run these two commands to set up your database tables:
+
+```bash
+npx prisma generate
+npx prisma db push
+```
+
+`prisma generate` creates the Prisma client. `prisma db push` syncs the schema to your Neon database and creates all the tables.
+
+---
+
+### 10. Run the development server
+
+```bash
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000) in your browser. You should see the KoeJLPT landing page.
+
+---
+
+### 11. Connect your ElevenLabs key in the app
+
+After signing in, go to **Settings** and enter your ElevenLabs API key in the **ElevenLabs** section. This unlocks audio playback throughout the app (vocabulary pronunciation, pronunciation practice reference audio, and English translation TTS in conversations). The voice conversation feature itself is available to all signed-in users.
+
+---
+
+## Deploying to Vercel
+
+Vercel is the easiest way to deploy a Next.js app. It's free for personal projects.
+
+### 1. Push your code to GitHub
+
+Create a new repository on [github.com](https://github.com) and push your code:
+
+```bash
+git remote add origin https://github.com/your-username/koejlpt.git
+git push -u origin main
+```
+
+> **Important:** Make sure your `.env` file is in `.gitignore` (it already is). Never push your `.env` file to GitHub — it contains secrets.
+
+### 2. Import the project on Vercel
+
+1. Go to [vercel.com](https://vercel.com) and sign in (you can use your GitHub account).
+2. Click **Add New** → **Project**.
+3. Find your `koejlpt` repository and click **Import**.
+4. Vercel will detect it as a Next.js project automatically.
+
+### 3. Add environment variables
+
+Before clicking Deploy, expand the **Environment Variables** section and add every variable from your `.env` file:
+
+| Variable | Where to find it |
+|---|---|
+| `DATABASE_URL` | Neon dashboard → Connection string |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Clerk dashboard → API Keys |
+| `CLERK_SECRET_KEY` | Clerk dashboard → API Keys |
+| `NEXT_PUBLIC_CLERK_SIGN_IN_URL` | `/sign-in` |
+| `NEXT_PUBLIC_CLERK_SIGN_UP_URL` | `/sign-up` |
+| `NEXT_PUBLIC_CLERK_AFTER_SIGN_IN_URL` | `/dashboard` |
+| `NEXT_PUBLIC_CLERK_AFTER_SIGN_UP_URL` | `/onboarding` |
+| `ELEVENLABS_API_KEY` | ElevenLabs → Profile → API key |
+| `NEXT_PUBLIC_ELEVENLABS_AGENT_ID` | ElevenLabs → Conversational AI → your agent |
+| `USER_SECRET_ENCRYPTION_KEY` | Generated in step 7 above |
+| `GOOGLE_APPLICATION_CREDENTIALS_JSON` | Base64-encoded service account JSON from step 8 |
+| `NEXT_PUBLIC_JLPT_API_URL` | `https://jlpt-vocab-api.vercel.app` |
+
+### 4. Configure Clerk for your production domain
+
+After your first Vercel deployment, you'll get a URL like `https://koejlpt.vercel.app`.
+
+1. Go to your Clerk dashboard → **Domains**.
+2. Add your Vercel URL as a production domain.
+3. Clerk will give you new production API keys (starting with `pk_live_` and `sk_live_`).
+4. Update the Clerk keys in your Vercel environment variables with the production keys.
+5. Redeploy.
+
+### 5. Deploy
+
+Click **Deploy**. Vercel will build and deploy the app. Subsequent pushes to your `main` branch will automatically redeploy.
+
+---
+
+## Environment Variables Reference
+
+| Variable | Required | Description |
+|---|---|---|
+| `DATABASE_URL` | Yes | PostgreSQL connection string |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Yes | Clerk public key (safe to expose to browser) |
+| `CLERK_SECRET_KEY` | Yes | Clerk secret key (server-side only — keep private) |
+| `NEXT_PUBLIC_CLERK_SIGN_IN_URL` | Yes | Route for sign-in page — set to `/sign-in` |
+| `NEXT_PUBLIC_CLERK_SIGN_UP_URL` | Yes | Route for sign-up page — set to `/sign-up` |
+| `NEXT_PUBLIC_CLERK_AFTER_SIGN_IN_URL` | Yes | Redirect after sign-in — set to `/dashboard` |
+| `NEXT_PUBLIC_CLERK_AFTER_SIGN_UP_URL` | Yes | Redirect after sign-up — set to `/onboarding` |
+| `ELEVENLABS_API_KEY` | Yes | ElevenLabs server key for voice agent WebRTC sessions |
+| `NEXT_PUBLIC_ELEVENLABS_AGENT_ID` | Yes | ElevenLabs Conversational AI agent ID |
+| `USER_SECRET_ENCRYPTION_KEY` | Yes | 32-byte base64 key for encrypting stored user API keys |
+| `GOOGLE_APPLICATION_CREDENTIALS_JSON` | Yes | Base64-encoded Google Cloud service account JSON |
+| `NEXT_PUBLIC_JLPT_API_URL` | Yes | Set to `https://jlpt-vocab-api.vercel.app` |
+
+---
+
+## How the "Bring Your Own Key" Model Works
+
+This app uses a **bring your own key (BYOK)** model for ElevenLabs TTS:
+
+- **Voice conversation** (the Fumi agent) uses your server-side `ELEVENLABS_API_KEY` to open authenticated WebRTC sessions. This is the key you set up in step 6a.
+- **Text-to-speech** (vocabulary audio, pronunciation reference, and English translation playback) requires each user to connect their own ElevenLabs API key in the app's Settings page. This key is encrypted with `USER_SECRET_ENCRYPTION_KEY` before being stored in the database.
+
+This design means users need an ElevenLabs account to access audio features, while the core voice conversation feature is available to all authenticated users via your server key.
 
 ---
 
@@ -234,89 +343,79 @@ All routes require Clerk authentication.
 ```
 src/
 ├── app/
-│   ├── page.tsx                          # Landing page
-│   ├── layout.tsx                        # Root layout (ClerkProvider, fonts)
-│   ├── (auth)/                           # Sign-in, sign-up pages
-│   ├── (protected)/                      # Authenticated pages
-│   │   ├── layout.tsx                    # Sidebar, mobile nav, topbar
-│   │   ├── dashboard/                    # Dashboard with stats + quick actions
-│   │   ├── vocab/                        # Vocabulary browser + save/manage
-│   │   ├── pronunciation/                # Pronunciation practice + grading
-│   │   ├── conversation/                 # Topic selection + voice/text chat
-│   │   ├── history/                      # Review past sessions + transcripts
-│   │   ├── settings/                     # User preferences
-│   │   └── onboarding/                   # First-time JLPT level selection
-│   └── api/
-│       ├── vocab/                        # CRUD for saved vocabulary
-│       ├── sessions/                     # Study sessions, stats, preferences
-│       ├── pronunciation/                # Attempts + grading
-│       ├── conversation/                 # Sessions + messages
-│       ├── elevenlabs/                   # TTS + signed URL
-│       └── translate/                    # On-demand Japanese→English translation
+│   ├── page.tsx                    # Landing page
+│   ├── layout.tsx                  # Root layout (Clerk, fonts)
+│   ├── (auth)/                     # Sign-in and sign-up pages
+│   ├── (protected)/                # All authenticated pages
+│   │   ├── dashboard/              # Stats overview + quick actions
+│   │   ├── vocab/                  # Vocabulary browser + save/manage
+│   │   ├── pronunciation/          # Pronunciation practice + grading
+│   │   ├── conversation/           # Topic selection + voice chat
+│   │   ├── history/                # Past sessions + transcripts
+│   │   ├── settings/               # User preferences + API key
+│   │   └── onboarding/             # First-time JLPT level selection
+│   └── api/                        # All API route handlers
 ├── components/
-│   ├── ui/                               # Button, Card, Badge, LevelSelector, etc.
-│   ├── layout/                           # Sidebar, MobileNav, TopBar
-│   └── conversation/                     # VoiceAgent component
+│   ├── ui/                         # Reusable UI components
+│   ├── layout/                     # Sidebar + mobile nav
+│   └── conversation/               # Voice agent component
 ├── lib/
-│   ├── db.ts                             # Prisma client singleton
-│   ├── user.ts                           # Auth helpers (getOrCreateUserProfile)
-│   ├── utils.ts                          # Formatting, JLPT helpers
-│   ├── jlpt-api.ts                       # External JLPT vocab API wrapper
-│   ├── elevenlabs.ts                     # TTS + system prompt generation
-│   ├── google-stt.ts                     # Speech-to-text + grading
-│   └── conversation-utils.ts             # parseTranslation (JP/EN separation for text chat & history)
+│   ├── db.ts                       # Prisma client
+│   ├── user.ts                     # Auth helpers
+│   ├── elevenlabs.ts               # ElevenLabs TTS + credential resolution
+│   ├── encryption.ts               # AES-256-GCM encryption for user secrets
+│   ├── google-stt.ts               # Speech-to-text + pronunciation scoring
+│   └── jlpt-api.ts                 # JLPT vocabulary API wrapper
 ├── types/
-│   ├── vocab.ts                          # JlptWord interface
-│   └── conversation.ts                   # ConversationTopic + 15 topic definitions
-└── middleware.ts                          # Clerk route protection
+│   ├── vocab.ts                    # JlptWord type
+│   └── conversation.ts             # 15 conversation topics
+└── middleware.ts                   # Clerk route protection
 ```
 
 ---
 
-## Environment Variables
+## API Routes
 
-```env
-# Database
-DATABASE_URL=postgresql://user:password@host:5432/dbname?sslmode=require
+| Route | Method(s) | Purpose |
+|---|---|---|
+| `/api/vocab` | GET, POST, PATCH, DELETE | Saved vocabulary CRUD |
+| `/api/sessions` | GET, POST, PATCH | Study session management |
+| `/api/sessions/stats` | GET | Dashboard statistics |
+| `/api/sessions/preferences` | GET, POST | User preferences |
+| `/api/pronunciation` | GET, POST, PATCH | Pronunciation attempt records |
+| `/api/pronunciation/grade` | POST | Grade recorded audio (Google STT) |
+| `/api/conversation` | GET, POST, PATCH | Conversation session management |
+| `/api/conversation/message` | POST | Save conversation messages |
+| `/api/elevenlabs/tts` | POST | Generate Japanese speech (requires user API key) |
+| `/api/elevenlabs/signed-url` | GET | WebRTC signed URL for voice agent (requires user API key) |
+| `/api/settings/elevenlabs/connect` | POST | Save user's ElevenLabs key (encrypted) |
+| `/api/settings/elevenlabs/disconnect` | POST | Remove user's ElevenLabs key |
+| `/api/settings/elevenlabs/status` | GET | Check if user has a connected key |
+| `/api/translate` | POST | Japanese → English translation (MyMemory) |
 
-# Clerk Authentication
-NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
-CLERK_SECRET_KEY=sk_test_...
-NEXT_PUBLIC_CLERK_SIGN_IN_URL=/sign-in
-NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up
-NEXT_PUBLIC_CLERK_AFTER_SIGN_IN_URL=/dashboard
-NEXT_PUBLIC_CLERK_AFTER_SIGN_UP_URL=/onboarding
-
-# ElevenLabs
-ELEVENLABS_API_KEY=sk_...
-ELEVENLABS_AGENT_ID=agent_...
-NEXT_PUBLIC_ELEVENLABS_AGENT_ID=agent_...
-
-# Google Cloud Speech-to-Text
-GOOGLE_APPLICATION_CREDENTIALS_JSON=<base64-encoded service account JSON>
-
-# JLPT Vocab API
-NEXT_PUBLIC_JLPT_API_URL=https://jlpt-vocab-api.vercel.app
-```
+All routes require Clerk authentication.
 
 ---
 
-## Getting Started
+## Troubleshooting
 
-```bash
-# Install dependencies
-npm install
+**"No ElevenLabs API key connected"**
+Go to Settings and connect your ElevenLabs API key. Audio features require this.
 
-# Set up environment variables
-cp .env.example .env
-# Fill in all required values
+**"ElevenLabs agent not configured"**
+Check that `NEXT_PUBLIC_ELEVENLABS_AGENT_ID` is set in your `.env` file and matches the agent ID in your ElevenLabs dashboard.
 
-# Initialize database
-npx prisma generate
-npx prisma db push
+**Database errors on startup**
+Make sure you've run `npx prisma generate` and `npx prisma db push` after setting `DATABASE_URL`.
 
-# Run development server
-npm run dev
-```
+**Pronunciation grading returns an error**
+Double-check that `GOOGLE_APPLICATION_CREDENTIALS_JSON` is the full base64 output of your service account JSON file with no line breaks or extra spaces. Also verify the Speech-to-Text API is enabled in your Google Cloud project.
 
-Open [http://localhost:3000](http://localhost:3000).
+**Clerk redirect errors after sign-in**
+Make sure all four `NEXT_PUBLIC_CLERK_*_URL` variables are set correctly. If deploying to Vercel, ensure your domain is added in the Clerk dashboard.
+
+---
+
+## License
+
+MIT
