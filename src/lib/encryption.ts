@@ -2,21 +2,14 @@ import "server-only";
 import crypto from "node:crypto";
 
 // AES-256-GCM encryption for secrets stored in DB.
-// Master secret is provided via USER_SECRET_ENCRYPTION_KEY. It must decode to
-// 32 bytes (base64, hex, or a 32-char utf8 string are all accepted).
+// Master secret is provided via USER_SECRET_ENCRYPTION_KEY (env or SystemSecret table).
+// It must decode to 32 bytes (base64, hex, or a 32-char utf8 string are all accepted).
 
 const ALGO = "aes-256-gcm";
 const IV_LENGTH = 12; // GCM standard
 const AUTH_TAG_LENGTH = 16;
 
-function loadMasterKey(): Buffer {
-  const raw = process.env.USER_SECRET_ENCRYPTION_KEY;
-  if (!raw) {
-    throw new Error(
-      "USER_SECRET_ENCRYPTION_KEY is not set. Generate a 32-byte key and add it to your environment."
-    );
-  }
-
+function parseKeyBuffer(raw: string): Buffer {
   // Try base64 first
   try {
     const b = Buffer.from(raw, "base64");
@@ -37,21 +30,44 @@ function loadMasterKey(): Buffer {
   );
 }
 
-let cachedKey: Buffer | null = null;
-function getMasterKey(): Buffer {
-  if (!cachedKey) cachedKey = loadMasterKey();
-  return cachedKey;
+// Env-sourced key is cached (env vars never change at runtime).
+// DB-sourced key is NOT cached so UI changes take effect immediately.
+let cachedEnvKey: Buffer | null = null;
+
+function getMasterKeyFromEnv(): Buffer | null {
+  if (cachedEnvKey) return cachedEnvKey;
+  const raw = process.env.USER_SECRET_ENCRYPTION_KEY;
+  if (!raw) return null;
+  cachedEnvKey = parseKeyBuffer(raw);
+  return cachedEnvKey;
 }
 
 /**
- * Encrypts a UTF-8 string and returns a single base64 token:
- * base64(iv || authTag || ciphertext)
+ * Resolves the master key asynchronously — checks env first, then DB.
+ * Use this in route handlers and server actions.
  */
-export function encryptSecret(plaintext: string): string {
-  if (typeof plaintext !== "string" || plaintext.length === 0) {
-    throw new Error("encryptSecret: plaintext must be a non-empty string");
+export async function resolveMasterKey(): Promise<Buffer> {
+  const fromEnv = getMasterKeyFromEnv();
+  if (fromEnv) return fromEnv;
+
+  // Dynamic import to avoid circular deps at module load time
+  const { getSystemSecret } = await import("./system-secrets");
+  const raw = await getSystemSecret("USER_SECRET_ENCRYPTION_KEY");
+  if (!raw) {
+    throw new Error(
+      "USER_SECRET_ENCRYPTION_KEY is not configured. Set it as an environment variable or via Settings → API Keys."
+    );
   }
-  const key = getMasterKey();
+  return parseKeyBuffer(raw);
+}
+
+// ── Async API (preferred — works with both env and DB sources) ────────────────
+
+export async function encryptSecretAsync(plaintext: string): Promise<string> {
+  if (typeof plaintext !== "string" || plaintext.length === 0) {
+    throw new Error("encryptSecretAsync: plaintext must be a non-empty string");
+  }
+  const key = await resolveMasterKey();
   const iv = crypto.randomBytes(IV_LENGTH);
   const cipher = crypto.createCipheriv(ALGO, key, iv);
   const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
@@ -59,14 +75,53 @@ export function encryptSecret(plaintext: string): string {
   return Buffer.concat([iv, authTag, ciphertext]).toString("base64");
 }
 
-/**
- * Decrypts a base64 token produced by encryptSecret and returns the plaintext.
- */
+export async function decryptSecretAsync(token: string): Promise<string> {
+  if (typeof token !== "string" || token.length === 0) {
+    throw new Error("decryptSecretAsync: token must be a non-empty string");
+  }
+  const key = await resolveMasterKey();
+  const buf = Buffer.from(token, "base64");
+  if (buf.length < IV_LENGTH + AUTH_TAG_LENGTH) {
+    throw new Error("decryptSecretAsync: token is too short / malformed");
+  }
+  const iv = buf.subarray(0, IV_LENGTH);
+  const authTag = buf.subarray(IV_LENGTH, IV_LENGTH + AUTH_TAG_LENGTH);
+  const ciphertext = buf.subarray(IV_LENGTH + AUTH_TAG_LENGTH);
+  const decipher = crypto.createDecipheriv(ALGO, key, iv);
+  decipher.setAuthTag(authTag);
+  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  return plaintext.toString("utf8");
+}
+
+// ── Sync API (legacy — only works if env var is set) ─────────────────────────
+
+function getMasterKeySync(): Buffer {
+  const fromEnv = getMasterKeyFromEnv();
+  if (fromEnv) return fromEnv;
+  throw new Error(
+    "USER_SECRET_ENCRYPTION_KEY is not set. Generate a 32-byte key and add it to your environment."
+  );
+}
+
+/** @deprecated Use encryptSecretAsync instead */
+export function encryptSecret(plaintext: string): string {
+  if (typeof plaintext !== "string" || plaintext.length === 0) {
+    throw new Error("encryptSecret: plaintext must be a non-empty string");
+  }
+  const key = getMasterKeySync();
+  const iv = crypto.randomBytes(IV_LENGTH);
+  const cipher = crypto.createCipheriv(ALGO, key, iv);
+  const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return Buffer.concat([iv, authTag, ciphertext]).toString("base64");
+}
+
+/** @deprecated Use decryptSecretAsync instead */
 export function decryptSecret(token: string): string {
   if (typeof token !== "string" || token.length === 0) {
     throw new Error("decryptSecret: token must be a non-empty string");
   }
-  const key = getMasterKey();
+  const key = getMasterKeySync();
   const buf = Buffer.from(token, "base64");
   if (buf.length < IV_LENGTH + AUTH_TAG_LENGTH) {
     throw new Error("decryptSecret: token is too short / malformed");

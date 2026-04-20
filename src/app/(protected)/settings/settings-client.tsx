@@ -7,6 +7,7 @@ import { Card, CardTitle, CardDescription } from "@/components/ui/card";
 import { LevelSelector } from "@/components/ui/level-selector";
 import { jlptLevelLabel } from "@/lib/utils";
 import { ElevenLabsSection } from "@/components/settings/elevenlabs-section";
+import { SystemSecretsSection } from "@/components/settings/system-secrets-section";
 
 interface Props {
   preferences: {
@@ -168,6 +169,9 @@ export function SettingsClient({ preferences, profile }: Props) {
 
       {/* ElevenLabs API key */}
       <ElevenLabsSection />
+
+      {/* Server-level API keys & secrets */}
+      <SystemSecretsSection />
 
       <div className="flex items-center gap-3">
         <Button onClick={handleSave} loading={saving}>

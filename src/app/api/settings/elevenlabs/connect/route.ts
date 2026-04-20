@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireUserProfile } from "@/lib/user";
 import { db } from "@/lib/db";
-import { encryptSecret, last4 } from "@/lib/encryption";
+import { encryptSecretAsync, last4 } from "@/lib/encryption";
 import { validateElevenLabsKey } from "@/lib/elevenlabs";
 
 export async function POST(req: NextRequest) {
@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
 
   let encryptedApiKey: string;
   try {
-    encryptedApiKey = encryptSecret(apiKey);
+    encryptedApiKey = await encryptSecretAsync(apiKey);
   } catch (err) {
     console.error("[elevenlabs/connect] encryption failed:", err);
     return NextResponse.json(

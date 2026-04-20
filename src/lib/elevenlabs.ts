@@ -1,6 +1,6 @@
 import "server-only";
 import { db } from "./db";
-import { decryptSecret } from "./encryption";
+import { decryptSecretAsync } from "./encryption";
 
 const ELEVENLABS_BASE = "https://api.elevenlabs.io/v1";
 
@@ -48,7 +48,7 @@ export async function getEffectiveElevenLabsConfig(
   if (!cred?.encryptedApiKey) return null;
 
   try {
-    const key = decryptSecret(cred.encryptedApiKey);
+    const key = await decryptSecretAsync(cred.encryptedApiKey);
     return {
       apiKey: key,
       defaultVoiceId: cred.defaultVoiceId || fallbackVoiceId || DEFAULT_VOICE_ID,

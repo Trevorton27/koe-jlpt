@@ -1,7 +1,8 @@
 import speech from "@google-cloud/speech";
+import { getSystemSecret } from "./system-secrets";
 
-function getClient() {
-  const credentialsJson = process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
+async function getClient() {
+  const credentialsJson = await getSystemSecret("GOOGLE_APPLICATION_CREDENTIALS_JSON");
   if (!credentialsJson) {
     throw new Error("GOOGLE_APPLICATION_CREDENTIALS_JSON is not set");
   }
@@ -11,7 +12,7 @@ function getClient() {
 }
 
 export async function transcribeAudio(audioBuffer: Buffer): Promise<string> {
-  const client = getClient();
+  const client = await getClient();
 
   const [response] = await client.recognize({
     audio: { content: audioBuffer.toString("base64") },

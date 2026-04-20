@@ -183,3 +183,9 @@ enum MessageRole {
   ASSISTANT
   SYSTEM
 }
+
+model SystemSecret {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
